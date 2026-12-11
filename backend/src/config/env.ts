@@ -71,7 +71,7 @@ const parsePort = (value: string | undefined): number => {
     return port;
 };
 
-const parseMongoUri = (value: string | undefined): string => {
+export const parseMongoUri = (value: string | undefined): string => {
     const mongoUri = requireNonEmpty(value, 'MONGO_URI');
     const hasValidProtocol = VALID_MONGO_PROTOCOLS.some((protocol) =>
         mongoUri.startsWith(protocol)
