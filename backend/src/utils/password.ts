@@ -1,16 +1,18 @@
 import bcrypt from 'bcryptjs';
 
-const SALT_ROUNDS = 10;
+const BCRYPT_SALT_ROUNDS = 10;
+
+const isBlank = (value: string): boolean => !value || !value.trim();
 
 /**
  * Hashes a plain-text password using bcrypt with an automatically generated salt.
  */
 export const hashPassword = async (plainPassword: string): Promise<string> => {
-  if (!plainPassword || !plainPassword.trim()) {
+  if (isBlank(plainPassword)) {
     throw new Error('Password cannot be empty.');
   }
 
-  return bcrypt.hash(plainPassword, SALT_ROUNDS);
+  return bcrypt.hash(plainPassword, BCRYPT_SALT_ROUNDS);
 };
 
 /**
@@ -20,7 +22,7 @@ export const comparePassword = async (
   plainPassword: string,
   hashedPassword: string
 ): Promise<boolean> => {
-  if (!plainPassword || !hashedPassword) {
+  if (isBlank(plainPassword) || isBlank(hashedPassword)) {
     return false;
   }
 

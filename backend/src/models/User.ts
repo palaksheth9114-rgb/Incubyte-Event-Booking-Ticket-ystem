@@ -6,6 +6,13 @@ export enum UserRole {
   ADMIN = 'admin',
 }
 
+export const USER_CONSTRAINTS = {
+  NAME_MIN_LENGTH: 2,
+  NAME_MAX_LENGTH: 100,
+  PASSWORD_MIN_LENGTH: 8,
+  EMAIL_REGEX: /^[^\s@]+@[^\s@]+\.[^\s@]+$/,
+} as const;
+
 export interface IUser {
   name: string;
   email: string;
@@ -22,14 +29,15 @@ export interface IUserMethods {
 type UserModel = Model<IUser, Record<string, never>, IUserMethods>;
 export type UserDocument = HydratedDocument<IUser, IUserMethods>;
 
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const HIDDEN_SERIALIZED_FIELDS = ['password', '__v'] as const;
 
 const sanitizeSerializedUser = (
   _doc: unknown,
   ret: Record<string, unknown>
 ): Record<string, unknown> => {
-  Reflect.deleteProperty(ret, 'password');
-  Reflect.deleteProperty(ret, '__v');
+  for (const field of HIDDEN_SERIALIZED_FIELDS) {
+    Reflect.deleteProperty(ret, field);
+  }
   return ret;
 };
 
@@ -39,8 +47,14 @@ const userSchema = new Schema<IUser, UserModel, IUserMethods>(
       type: String,
       required: [true, 'Name is required'],
       trim: true,
-      minlength: [2, 'Name must be at least 2 characters long'],
-      maxlength: [100, 'Name must be at most 100 characters long'],
+      minlength: [
+        USER_CONSTRAINTS.NAME_MIN_LENGTH,
+        `Name must be at least ${USER_CONSTRAINTS.NAME_MIN_LENGTH} characters long`,
+      ],
+      maxlength: [
+        USER_CONSTRAINTS.NAME_MAX_LENGTH,
+        `Name must be at most ${USER_CONSTRAINTS.NAME_MAX_LENGTH} characters long`,
+      ],
     },
     email: {
       type: String,
@@ -48,12 +62,15 @@ const userSchema = new Schema<IUser, UserModel, IUserMethods>(
       unique: true,
       trim: true,
       lowercase: true,
-      match: [EMAIL_REGEX, 'Please provide a valid email address'],
+      match: [USER_CONSTRAINTS.EMAIL_REGEX, 'Please provide a valid email address'],
     },
     password: {
       type: String,
       required: [true, 'Password is required'],
-      minlength: [8, 'Password must be at least 8 characters long'],
+      minlength: [
+        USER_CONSTRAINTS.PASSWORD_MIN_LENGTH,
+        `Password must be at least ${USER_CONSTRAINTS.PASSWORD_MIN_LENGTH} characters long`,
+      ],
       select: false,
     },
     role: {
@@ -80,6 +97,10 @@ userSchema.pre('save', async function () {
 userSchema.methods.comparePassword = async function (
   candidatePassword: string
 ): Promise<boolean> {
+  if (!this.password) {
+    return false;
+  }
+
   return comparePassword(candidatePassword, this.password);
 };
 
