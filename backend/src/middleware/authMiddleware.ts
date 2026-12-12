@@ -14,15 +14,30 @@ declare module 'express-serve-static-core' {
   }
 }
 
-const BEARER_PREFIX = 'Bearer ';
+const BEARER_SCHEME = 'Bearer';
+const AUTH_MESSAGES = {
+  AUTHENTICATION_REQUIRED: 'Authentication required',
+  FORBIDDEN: 'Forbidden: you do not have permission for this action',
+} as const;
+const AUTH_STATUS = {
+  UNAUTHORIZED: 401,
+  FORBIDDEN: 403,
+} as const;
+
+const createAuthRequiredError = (): AppError =>
+  new AppError(AUTH_MESSAGES.AUTHENTICATION_REQUIRED, AUTH_STATUS.UNAUTHORIZED);
 
 const extractBearerToken = (authorizationHeader?: string): string | null => {
-  if (!authorizationHeader || !authorizationHeader.startsWith(BEARER_PREFIX)) {
+  if (!authorizationHeader) {
     return null;
   }
 
-  const token = authorizationHeader.slice(BEARER_PREFIX.length).trim();
-  return token || null;
+  const parts = authorizationHeader.trim().split(/\s+/);
+  if (parts.length !== 2 || parts[0] !== BEARER_SCHEME || !parts[1]) {
+    return null;
+  }
+
+  return parts[1];
 };
 
 /**
@@ -35,7 +50,7 @@ export const authenticate = (
 ): void => {
   const token = extractBearerToken(req.headers.authorization);
   if (!token) {
-    next(new AppError('Authentication required', 401));
+    next(createAuthRequiredError());
     return;
   }
 
@@ -55,16 +70,16 @@ export const authenticate = (
  * Restricts route access to users possessing one of the allowed roles.
  */
 export const authorize = (...allowedRoles: UserRole[]): RequestHandler => {
+  const allowedRoleSet = new Set<UserRole>(allowedRoles);
+
   return (req: Request, _res: Response, next: NextFunction): void => {
     if (!req.user) {
-      next(new AppError('Authentication required', 401));
+      next(createAuthRequiredError());
       return;
     }
 
-    if (!allowedRoles.includes(req.user.role)) {
-      next(
-        new AppError('Forbidden: you do not have permission for this action', 403)
-      );
+    if (!allowedRoleSet.has(req.user.role)) {
+      next(new AppError(AUTH_MESSAGES.FORBIDDEN, AUTH_STATUS.FORBIDDEN));
       return;
     }
 
