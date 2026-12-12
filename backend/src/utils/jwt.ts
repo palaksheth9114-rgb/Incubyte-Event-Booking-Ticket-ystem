@@ -2,9 +2,12 @@ import jwt, { SignOptions } from 'jsonwebtoken';
 import { UserRole } from '../models/User';
 import { AppError } from './AppError';
 
-export interface AuthTokenPayload {
+export interface GenerateTokenInput {
   userId: string;
   role: UserRole;
+}
+
+export interface AuthTokenPayload extends GenerateTokenInput {
   iat?: number;
   exp?: number;
 }
@@ -15,7 +18,12 @@ export interface TokenOptions {
 }
 
 const DEFAULT_EXPIRES_IN = '1d';
+const UNAUTHORIZED_STATUS = 401;
+const INVALID_TOKEN_MESSAGE = 'Invalid or expired authentication token';
 const VALID_ROLES = new Set<string>(Object.values(UserRole));
+
+const createInvalidTokenError = (): AppError =>
+  new AppError(INVALID_TOKEN_MESSAGE, UNAUTHORIZED_STATUS);
 
 const resolveJwtSecret = (secretOverride?: string): string => {
   const secret = (secretOverride ?? process.env.JWT_SECRET ?? '').trim();
@@ -23,6 +31,15 @@ const resolveJwtSecret = (secretOverride?: string): string => {
     throw new Error('Missing JWT_SECRET configuration.');
   }
   return secret;
+};
+
+const resolveExpiresIn = (
+  expiresInOverride?: string
+): SignOptions['expiresIn'] => {
+  const value =
+    (expiresInOverride ?? process.env.JWT_EXPIRES_IN ?? '').trim() ||
+    DEFAULT_EXPIRES_IN;
+  return value as SignOptions['expiresIn'];
 };
 
 const isAuthTokenPayload = (decoded: unknown): decoded is AuthTokenPayload => {
@@ -43,23 +60,18 @@ const isAuthTokenPayload = (decoded: unknown): decoded is AuthTokenPayload => {
  * Generates a signed JWT access token for an authenticated user.
  */
 export const generateToken = (
-  payload: { userId: string; role: UserRole },
+  payload: GenerateTokenInput,
   options: TokenOptions = {}
 ): string => {
-  if (!payload.userId || !payload.userId.trim()) {
+  const userId = payload.userId?.trim();
+  if (!userId) {
     throw new Error('Cannot generate token without a valid userId.');
   }
 
   const secret = resolveJwtSecret(options.secret);
-  const expiresIn =
-    (options.expiresIn ?? process.env.JWT_EXPIRES_IN ?? '').trim() ||
-    DEFAULT_EXPIRES_IN;
+  const expiresIn = resolveExpiresIn(options.expiresIn);
 
-  return jwt.sign(
-    { userId: payload.userId, role: payload.role },
-    secret,
-    { expiresIn: expiresIn as SignOptions['expiresIn'] }
-  );
+  return jwt.sign({ userId, role: payload.role }, secret, { expiresIn });
 };
 
 /**
@@ -71,21 +83,21 @@ export const verifyToken = (
 ): AuthTokenPayload => {
   const trimmedToken = token?.trim();
   if (!trimmedToken) {
-    throw new AppError('Invalid or expired authentication token', 401);
+    throw createInvalidTokenError();
   }
 
   const secret = resolveJwtSecret(secretOverride);
 
+  let decoded: unknown;
   try {
-    const decoded = jwt.verify(trimmedToken, secret);
-    if (!isAuthTokenPayload(decoded)) {
-      throw new AppError('Invalid or expired authentication token', 401);
-    }
-    return decoded;
-  } catch (error) {
-    if (error instanceof AppError) {
-      throw error;
-    }
-    throw new AppError('Invalid or expired authentication token', 401);
+    decoded = jwt.verify(trimmedToken, secret);
+  } catch {
+    throw createInvalidTokenError();
   }
+
+  if (!isAuthTokenPayload(decoded)) {
+    throw createInvalidTokenError();
+  }
+
+  return decoded;
 };
