@@ -1,4 +1,4 @@
-import { NextFunction, Request, Response } from 'express';
+import { Request, Response } from 'express';
 import {
   getUserProfile,
   loginUser,
@@ -6,6 +6,7 @@ import {
   updateUserProfile,
 } from '../services/authService';
 import { AppError } from '../utils/AppError';
+import { asyncHandler } from '../utils/asyncHandler';
 
 const requireAuthenticatedUserId = (req: Request): string => {
   if (!req.user?.userId) {
@@ -17,77 +18,53 @@ const requireAuthenticatedUserId = (req: Request): string => {
 /**
  * Handles POST /api/auth/register.
  */
-export const register = async (
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> => {
-  try {
+export const register = asyncHandler(
+  async (req: Request, res: Response): Promise<void> => {
     const result = await registerUser(req.body);
     res.status(201).json({
       success: true,
       data: result,
     });
-  } catch (error) {
-    next(error);
   }
-};
+);
 
 /**
  * Handles POST /api/auth/login.
  */
-export const login = async (
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> => {
-  try {
+export const login = asyncHandler(
+  async (req: Request, res: Response): Promise<void> => {
     const result = await loginUser(req.body);
     res.status(200).json({
       success: true,
       data: result,
     });
-  } catch (error) {
-    next(error);
   }
-};
+);
 
 /**
  * Handles GET /api/auth/profile.
  */
-export const getProfile = async (
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> => {
-  try {
+export const getProfile = asyncHandler(
+  async (req: Request, res: Response): Promise<void> => {
     const userId = requireAuthenticatedUserId(req);
     const user = await getUserProfile(userId);
     res.status(200).json({
       success: true,
       data: { user },
     });
-  } catch (error) {
-    next(error);
   }
-};
+);
 
 /**
  * Handles PATCH /api/auth/profile.
  */
-export const updateProfile = async (
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> => {
-  try {
+export const updateProfile = asyncHandler(
+  async (req: Request, res: Response): Promise<void> => {
     const userId = requireAuthenticatedUserId(req);
     const user = await updateUserProfile(userId, req.body);
     res.status(200).json({
       success: true,
       data: { user },
     });
-  } catch (error) {
-    next(error);
   }
-};
+);

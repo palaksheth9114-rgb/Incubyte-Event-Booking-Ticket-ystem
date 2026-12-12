@@ -34,12 +34,31 @@ export interface AuthResponse {
 }
 
 const DUPLICATE_KEY_ERROR_CODE = 11000;
+const EMAIL_CONFLICT_MESSAGE = 'Email is already registered';
+
+const normalizeEmail = (email: string): string => email.trim().toLowerCase();
+
+const createEmailConflictError = (): AppError =>
+  new AppError(EMAIL_CONFLICT_MESSAGE, 409);
 
 const isDuplicateKeyError = (error: unknown): boolean =>
   typeof error === 'object' &&
   error !== null &&
   'code' in error &&
   (error as { code?: unknown }).code === DUPLICATE_KEY_ERROR_CODE;
+
+const withDuplicateEmailHandling = async <T>(
+  operation: () => Promise<T>
+): Promise<T> => {
+  try {
+    return await operation();
+  } catch (error) {
+    if (isDuplicateKeyError(error)) {
+      throw createEmailConflictError();
+    }
+    throw error;
+  }
+};
 
 const toUserProfile = (user: UserDocument): UserProfile => ({
   id: String(user._id),
@@ -49,6 +68,28 @@ const toUserProfile = (user: UserDocument): UserProfile => ({
   ...(user.createdAt ? { createdAt: user.createdAt } : {}),
   ...(user.updatedAt ? { updatedAt: user.updatedAt } : {}),
 });
+
+const buildAuthResponse = (user: UserDocument): AuthResponse => ({
+  user: toUserProfile(user),
+  token: generateToken({
+    userId: String(user._id),
+    role: user.role,
+  }),
+});
+
+const ensureEmailAvailable = async (
+  email: string,
+  excludeUserId?: string
+): Promise<void> => {
+  const existing = await User.findOne({ email });
+  if (!existing) {
+    return;
+  }
+
+  if (!excludeUserId || String(existing._id) !== excludeUserId) {
+    throw createEmailConflictError();
+  }
+};
 
 const findUserOrThrow = async (userId: string): Promise<UserDocument> => {
   if (!mongoose.Types.ObjectId.isValid(userId)) {
@@ -69,58 +110,33 @@ const findUserOrThrow = async (userId: string): Promise<UserDocument> => {
 export const registerUser = async (
   input: RegisterInput
 ): Promise<AuthResponse> => {
-  const normalizedEmail = input.email.trim().toLowerCase();
-  const existingUser = await User.findOne({ email: normalizedEmail });
+  const normalizedEmail = normalizeEmail(input.email);
+  await ensureEmailAvailable(normalizedEmail);
 
-  if (existingUser) {
-    throw new AppError('Email is already registered', 409);
-  }
-
-  try {
-    const user = await User.create({
+  const user = await withDuplicateEmailHandling(() =>
+    User.create({
       name: input.name.trim(),
       email: normalizedEmail,
       password: input.password,
       role: UserRole.USER,
-    });
+    })
+  );
 
-    const token = generateToken({
-      userId: String(user._id),
-      role: user.role,
-    });
-
-    return {
-      user: toUserProfile(user),
-      token,
-    };
-  } catch (error) {
-    if (isDuplicateKeyError(error)) {
-      throw new AppError('Email is already registered', 409);
-    }
-    throw error;
-  }
+  return buildAuthResponse(user);
 };
 
 /**
  * Authenticates a user by email and password and issues a JWT access token.
  */
 export const loginUser = async (input: LoginInput): Promise<AuthResponse> => {
-  const normalizedEmail = input.email.trim().toLowerCase();
+  const normalizedEmail = normalizeEmail(input.email);
   const user = await User.findOne({ email: normalizedEmail }).select('+password');
 
   if (!user || !(await user.comparePassword(input.password))) {
     throw new AppError('Invalid email or password', 401);
   }
 
-  const token = generateToken({
-    userId: String(user._id),
-    role: user.role,
-  });
-
-  return {
-    user: toUserProfile(user),
-    token,
-  };
+  return buildAuthResponse(user);
 };
 
 /**
@@ -141,12 +157,9 @@ export const updateUserProfile = async (
   const user = await findUserOrThrow(userId);
 
   if (updates.email !== undefined) {
-    const normalizedEmail = updates.email.trim().toLowerCase();
+    const normalizedEmail = normalizeEmail(updates.email);
     if (normalizedEmail !== user.email) {
-      const existing = await User.findOne({ email: normalizedEmail });
-      if (existing && String(existing._id) !== String(user._id)) {
-        throw new AppError('Email is already registered', 409);
-      }
+      await ensureEmailAvailable(normalizedEmail, String(user._id));
       user.email = normalizedEmail;
     }
   }
@@ -155,14 +168,7 @@ export const updateUserProfile = async (
     user.name = updates.name.trim();
   }
 
-  try {
-    await user.save();
-  } catch (error) {
-    if (isDuplicateKeyError(error)) {
-      throw new AppError('Email is already registered', 409);
-    }
-    throw error;
-  }
+  await withDuplicateEmailHandling(() => user.save());
 
   return toUserProfile(user);
 };

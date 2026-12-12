@@ -1,32 +1,47 @@
 import { z } from 'zod';
 import { ValidationSchemas } from '../middleware/validateRequest';
+import { USER_CONSTRAINTS } from '../models/User';
+
+const MAX_PASSWORD_LENGTH = 128;
+
+const nameField = z
+  .string()
+  .trim()
+  .min(
+    USER_CONSTRAINTS.NAME_MIN_LENGTH,
+    `Name must be at least ${USER_CONSTRAINTS.NAME_MIN_LENGTH} characters long`
+  )
+  .max(
+    USER_CONSTRAINTS.NAME_MAX_LENGTH,
+    `Name must be at most ${USER_CONSTRAINTS.NAME_MAX_LENGTH} characters long`
+  );
+
+const emailField = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .email('Please provide a valid email address');
 
 export const registerSchema: ValidationSchemas = {
   body: z.object({
-    name: z
-      .string()
-      .trim()
-      .min(2, 'Name must be at least 2 characters long')
-      .max(100, 'Name must be at most 100 characters long'),
-    email: z
-      .string()
-      .trim()
-      .toLowerCase()
-      .email('Please provide a valid email address'),
+    name: nameField,
+    email: emailField,
     password: z
       .string()
-      .min(8, 'Password must be at least 8 characters long')
-      .max(128, 'Password must be at most 128 characters long'),
+      .min(
+        USER_CONSTRAINTS.PASSWORD_MIN_LENGTH,
+        `Password must be at least ${USER_CONSTRAINTS.PASSWORD_MIN_LENGTH} characters long`
+      )
+      .max(
+        MAX_PASSWORD_LENGTH,
+        `Password must be at most ${MAX_PASSWORD_LENGTH} characters long`
+      ),
   }),
 };
 
 export const loginSchema: ValidationSchemas = {
   body: z.object({
-    email: z
-      .string()
-      .trim()
-      .toLowerCase()
-      .email('Please provide a valid email address'),
+    email: emailField,
     password: z.string().min(1, 'Password is required'),
   }),
 };
@@ -34,18 +49,8 @@ export const loginSchema: ValidationSchemas = {
 export const updateProfileSchema: ValidationSchemas = {
   body: z
     .object({
-      name: z
-        .string()
-        .trim()
-        .min(2, 'Name must be at least 2 characters long')
-        .max(100, 'Name must be at most 100 characters long')
-        .optional(),
-      email: z
-        .string()
-        .trim()
-        .toLowerCase()
-        .email('Please provide a valid email address')
-        .optional(),
+      name: nameField.optional(),
+      email: emailField.optional(),
     })
     .refine((data) => data.name !== undefined || data.email !== undefined, {
       message: 'At least one field (name or email) must be provided',
