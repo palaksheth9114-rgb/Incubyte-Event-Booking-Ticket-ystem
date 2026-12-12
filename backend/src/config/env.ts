@@ -71,14 +71,17 @@ const parsePort = (value: string | undefined): number => {
     return port;
 };
 
-export const parseMongoUri = (value: string | undefined): string => {
-    const mongoUri = requireNonEmpty(value, 'MONGO_URI');
+export const parseMongoUri = (
+    value: string | undefined,
+    variableName = 'MONGO_URI'
+): string => {
+    const mongoUri = requireNonEmpty(value, variableName);
     const hasValidProtocol = VALID_MONGO_PROTOCOLS.some((protocol) =>
         mongoUri.startsWith(protocol)
     );
     if (!hasValidProtocol) {
         throw new Error(
-            `Invalid MONGO_URI: must start with "${VALID_MONGO_PROTOCOLS.join('" or "')}".`
+            `Invalid ${variableName}: must start with "${VALID_MONGO_PROTOCOLS.join('" or "')}".`
         );
     }
     return mongoUri;
