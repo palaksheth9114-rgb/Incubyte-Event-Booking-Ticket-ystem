@@ -2,6 +2,13 @@ import cors from 'cors';
 import express, { Application, Request, Response } from 'express';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
 
+const DEFAULT_CLIENT_URL = 'http://localhost:5173';
+
+const resolveCorsOrigin = (clientUrl?: string): string => {
+  const configured = (clientUrl ?? process.env.CLIENT_URL ?? '').trim();
+  return configured || DEFAULT_CLIENT_URL;
+};
+
 /**
  * Creates and configures the Express application with CORS, JSON parsing,
  * base routes, and centralized error handling.
@@ -9,9 +16,10 @@ import { errorHandler, notFoundHandler } from './middleware/errorHandler';
 export const createApp = (clientUrl?: string): Application => {
   const app: Application = express();
 
+  app.disable('x-powered-by');
   app.use(
     cors({
-      origin: clientUrl ?? process.env.CLIENT_URL ?? 'http://localhost:5173',
+      origin: resolveCorsOrigin(clientUrl),
       credentials: true,
     })
   );

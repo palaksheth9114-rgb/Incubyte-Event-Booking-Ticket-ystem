@@ -6,6 +6,22 @@ import { validateEnv } from './config/env';
 
 dotenv.config();
 
+const closeHttpServer = (server: Server): Promise<void> =>
+  new Promise((resolve, reject) => {
+    if (!server.listening) {
+      resolve();
+      return;
+    }
+
+    server.close((err) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+      resolve();
+    });
+  });
+
 /**
  * Validates environment variables, connects to MongoDB, and starts the HTTP server.
  */
@@ -29,27 +45,30 @@ export const startServer = async (): Promise<Server> => {
  * Gracefully closes the HTTP server and disconnects from MongoDB.
  */
 export const shutdownServer = async (server: Server): Promise<void> => {
-  await new Promise<void>((resolve, reject) => {
-    if (!server.listening) {
-      resolve();
-      return;
-    }
-
-    server.close((err) => {
-      if (err) {
-        reject(err);
-        return;
-      }
-      resolve();
-    });
-  });
-
+  await closeHttpServer(server);
   await disconnectDB();
 };
 
+const registerShutdownHandlers = (server: Server): void => {
+  const handleSignal = (signal: NodeJS.Signals) => {
+    console.log(`Received ${signal}. Shutting down gracefully...`);
+    shutdownServer(server)
+      .then(() => process.exit(0))
+      .catch((error) => {
+        console.error('Error during shutdown:', error);
+        process.exit(1);
+      });
+  };
+
+  process.on('SIGINT', handleSignal);
+  process.on('SIGTERM', handleSignal);
+};
+
 if (require.main === module) {
-  startServer().catch((error) => {
-    console.error('Failed to start server:', error);
-    process.exit(1);
-  });
+  startServer()
+    .then(registerShutdownHandlers)
+    .catch((error) => {
+      console.error('Failed to start server:', error);
+      process.exit(1);
+    });
 }
