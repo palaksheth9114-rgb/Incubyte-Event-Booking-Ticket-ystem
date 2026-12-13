@@ -1,6 +1,8 @@
 import { Request, Response } from 'express';
-import { requireAuthenticatedUserId } from '../middleware/authMiddleware';
-import { UserRole } from '../models/User';
+import {
+  AuthenticatedUser,
+  requireAuthenticatedUserId,
+} from '../middleware/authMiddleware';
 import {
   confirmSandboxPayment,
   createSandboxPayment,
@@ -10,6 +12,13 @@ import {
 } from '../services/paymentService';
 import { AppError } from '../utils/AppError';
 import { asyncHandler } from '../utils/asyncHandler';
+
+const requireAuthenticatedUser = (req: Request): AuthenticatedUser => {
+  if (!req.user?.userId || !req.user.role) {
+    throw new AppError('Authentication required', 401);
+  }
+  return req.user;
+};
 
 /**
  * Handles POST /api/payments/create.
@@ -70,17 +79,8 @@ export const paymentWebhookHandler = asyncHandler(
  */
 export const refundPaymentHandler = asyncHandler(
   async (req: Request, res: Response): Promise<void> => {
-    const userId = requireAuthenticatedUserId(req);
-    const role = req.user?.role;
-    if (!role) {
-      throw new AppError('Authentication required', 401);
-    }
-
-    const payment = await refundPayment(
-      userId,
-      role as UserRole,
-      String(req.params.id)
-    );
+    const { userId, role } = requireAuthenticatedUser(req);
+    const payment = await refundPayment(userId, role, String(req.params.id));
 
     res.status(200).json({
       success: true,

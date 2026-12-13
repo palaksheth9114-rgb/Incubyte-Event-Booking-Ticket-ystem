@@ -51,6 +51,9 @@ const BOOKING_NOT_FOUND_MESSAGE = 'Booking not found';
 const resolveWebhookSecret = (): string =>
   (process.env.PAYMENT_WEBHOOK_SECRET ?? '').trim() || DEFAULT_WEBHOOK_SECRET;
 
+const isFinalizedPayment = (status: PaymentStatus): boolean =>
+  status === PaymentStatus.SUCCEEDED || status === PaymentStatus.REFUNDED;
+
 const toPaymentSummary = (payment: PaymentDocument): PaymentSummary => ({
   id: String(payment._id),
   booking: String(payment.booking),
@@ -75,6 +78,24 @@ const findPaymentOrThrow = async (
     throw new AppError(PAYMENT_NOT_FOUND_MESSAGE, 404);
   }
   return payment;
+};
+
+const applyPaymentOutcome = async (
+  payment: PaymentDocument,
+  outcome: 'succeeded' | 'failed',
+  now: Date,
+  failureReason: string
+): Promise<void> => {
+  if (outcome === 'succeeded') {
+    payment.status = PaymentStatus.SUCCEEDED;
+    payment.paidAt = now;
+    payment.failureReason = undefined;
+  } else {
+    payment.status = PaymentStatus.FAILED;
+    payment.failureReason = failureReason;
+  }
+
+  await payment.save();
 };
 
 /**
@@ -139,9 +160,10 @@ export const createSandboxPayment = async (
     throw new AppError('Cannot pay for a cancelled booking', 400);
   }
 
-  if (input.idempotencyKey) {
+  const normalizedKey = input.idempotencyKey?.trim();
+  if (normalizedKey) {
     const existingByKey = await Payment.findOne({
-      idempotencyKey: input.idempotencyKey.trim(),
+      idempotencyKey: normalizedKey,
     });
     if (existingByKey) {
       if (String(existingByKey.user) !== userId) {
@@ -159,17 +181,14 @@ export const createSandboxPayment = async (
     throw new AppError('Booking has already been paid', 409);
   }
 
-  const transactionId = `txn_${crypto.randomUUID()}`;
   const payment = await Payment.create({
     booking: input.bookingId,
     user: userId,
     amount: booking.totalPrice,
     currency: (input.currency ?? 'USD').trim().toUpperCase(),
     provider: input.provider ?? PaymentProvider.SANDBOX,
-    transactionId,
-    ...(input.idempotencyKey
-      ? { idempotencyKey: input.idempotencyKey.trim() }
-      : {}),
+    transactionId: `txn_${crypto.randomUUID()}`,
+    ...(normalizedKey ? { idempotencyKey: normalizedKey } : {}),
     status: PaymentStatus.PENDING,
   });
 
@@ -195,23 +214,17 @@ export const confirmSandboxPayment = async (
     );
   }
 
-  if (
-    payment.status === PaymentStatus.SUCCEEDED ||
-    payment.status === PaymentStatus.REFUNDED
-  ) {
+  if (isFinalizedPayment(payment.status)) {
     throw new AppError('Payment has already been finalized', 409);
   }
 
-  if (outcome === 'succeeded') {
-    payment.status = PaymentStatus.SUCCEEDED;
-    payment.paidAt = now;
-    payment.failureReason = undefined;
-  } else {
-    payment.status = PaymentStatus.FAILED;
-    payment.failureReason = failureReason ?? 'Sandbox payment declined';
-  }
+  await applyPaymentOutcome(
+    payment,
+    outcome,
+    now,
+    failureReason ?? 'Sandbox payment declined'
+  );
 
-  await payment.save();
   return toPaymentSummary(payment);
 };
 
@@ -232,30 +245,27 @@ export const processPaymentWebhook = async (
     throw new AppError(PAYMENT_NOT_FOUND_MESSAGE, 404);
   }
 
-  if (
-    payment.status === PaymentStatus.SUCCEEDED ||
-    payment.status === PaymentStatus.REFUNDED
-  ) {
+  if (isFinalizedPayment(payment.status)) {
     return {
       payment: toPaymentSummary(payment),
       duplicate: true,
     };
   }
 
-  if (payload.event === 'payment.succeeded') {
-    payment.status = PaymentStatus.SUCCEEDED;
-    payment.paidAt = now;
-    payment.failureReason = undefined;
-    await payment.save();
+  const outcome =
+    payload.event === 'payment.succeeded' ? 'succeeded' : 'failed';
 
+  await applyPaymentOutcome(
+    payment,
+    outcome,
+    now,
+    payload.failureReason ?? 'Payment failed via webhook'
+  );
+
+  if (outcome === 'succeeded') {
     await Booking.findByIdAndUpdate(payment.booking, {
       status: BookingStatus.CONFIRMED,
     });
-  } else {
-    payment.status = PaymentStatus.FAILED;
-    payment.failureReason =
-      payload.failureReason ?? 'Payment failed via webhook';
-    await payment.save();
   }
 
   return {
