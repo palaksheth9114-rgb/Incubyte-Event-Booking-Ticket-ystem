@@ -5,6 +5,11 @@ export enum BookingStatus {
   CANCELLED = 'cancelled',
 }
 
+export const BOOKING_CONSTRAINTS = {
+  MIN_TICKETS: 1,
+  MIN_TOTAL_PRICE: 0,
+} as const;
+
 export interface IBooking {
   user: Types.ObjectId;
   event: Types.ObjectId;
@@ -42,7 +47,10 @@ const bookingSchema = new Schema<IBooking, BookingModel>(
     tickets: {
       type: Number,
       required: [true, 'Ticket count is required'],
-      min: [1, 'At least 1 ticket must be booked'],
+      min: [
+        BOOKING_CONSTRAINTS.MIN_TICKETS,
+        `At least ${BOOKING_CONSTRAINTS.MIN_TICKETS} ticket must be booked`,
+      ],
       validate: {
         validator: Number.isInteger,
         message: 'Ticket count must be a whole number',
@@ -51,7 +59,14 @@ const bookingSchema = new Schema<IBooking, BookingModel>(
     totalPrice: {
       type: Number,
       required: [true, 'Total price is required'],
-      min: [0, 'Total price cannot be negative'],
+      min: [
+        BOOKING_CONSTRAINTS.MIN_TOTAL_PRICE,
+        'Total price cannot be negative',
+      ],
+      validate: {
+        validator: Number.isFinite,
+        message: 'Total price must be a finite number',
+      },
     },
     bookedAt: {
       type: Date,
@@ -69,6 +84,9 @@ const bookingSchema = new Schema<IBooking, BookingModel>(
     toObject: { transform: stripInternalFields },
   }
 );
+
+bookingSchema.index({ user: 1, bookedAt: -1 });
+bookingSchema.index({ event: 1, status: 1 });
 
 export const Booking =
   (mongoose.models.Booking as BookingModel | undefined) ??
