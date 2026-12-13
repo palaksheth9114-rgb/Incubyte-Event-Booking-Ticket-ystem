@@ -47,8 +47,27 @@ const EVENT_CODE_CONFLICT_MESSAGE = 'Event code already exists';
 const normalizeEventCode = (eventCode: string): string =>
   eventCode.trim().toUpperCase();
 
+const normalizeCategory = (category: string): string =>
+  category.trim().toLowerCase();
+
 const createEventCodeConflictError = (): AppError =>
   new AppError(EVENT_CODE_CONFLICT_MESSAGE, 409);
+
+const buildCaseInsensitiveRegex = (value: string) => ({
+  $regex: escapeRegex(value.trim()),
+  $options: 'i',
+});
+
+const buildRangeFilter = <T>(min?: T, max?: T): Record<string, T> | undefined => {
+  if (min === undefined && max === undefined) {
+    return undefined;
+  }
+
+  return {
+    ...(min !== undefined ? { $gte: min } : {}),
+    ...(max !== undefined ? { $lte: max } : {}),
+  };
+};
 
 const toEventSummary = (event: EventDocument): EventSummary => ({
   id: String(event._id),
@@ -107,32 +126,44 @@ const buildSearchQuery = (
   const query: Record<string, unknown> = {};
 
   if (filters.name) {
-    query.name = { $regex: escapeRegex(filters.name.trim()), $options: 'i' };
+    query.name = buildCaseInsensitiveRegex(filters.name);
   }
-
   if (filters.venue) {
-    query.venue = { $regex: escapeRegex(filters.venue.trim()), $options: 'i' };
+    query.venue = buildCaseInsensitiveRegex(filters.venue);
   }
-
   if (filters.category) {
-    query.category = filters.category.trim().toLowerCase();
+    query.category = normalizeCategory(filters.category);
   }
 
-  if (filters.startDate || filters.endDate) {
-    query.dateTime = {
-      ...(filters.startDate ? { $gte: filters.startDate } : {}),
-      ...(filters.endDate ? { $lte: filters.endDate } : {}),
-    };
+  const dateRange = buildRangeFilter(filters.startDate, filters.endDate);
+  if (dateRange) {
+    query.dateTime = dateRange;
   }
 
-  if (filters.minPrice !== undefined || filters.maxPrice !== undefined) {
-    query.ticketPrice = {
-      ...(filters.minPrice !== undefined ? { $gte: filters.minPrice } : {}),
-      ...(filters.maxPrice !== undefined ? { $lte: filters.maxPrice } : {}),
-    };
+  const priceRange = buildRangeFilter(filters.minPrice, filters.maxPrice);
+  if (priceRange) {
+    query.ticketPrice = priceRange;
   }
 
   return query;
+};
+
+const applyEventUpdates = (
+  event: EventDocument,
+  updates: Omit<UpdateEventInput, 'eventCode'>
+): void => {
+  if (updates.name !== undefined) event.name = updates.name.trim();
+  if (updates.venue !== undefined) event.venue = updates.venue.trim();
+  if (updates.category !== undefined) {
+    event.category = normalizeCategory(updates.category);
+  }
+  if (updates.dateTime !== undefined) event.dateTime = updates.dateTime;
+  if (updates.ticketPrice !== undefined) {
+    event.ticketPrice = updates.ticketPrice;
+  }
+  if (updates.seatsAvailable !== undefined) {
+    event.seatsAvailable = updates.seatsAvailable;
+  }
 };
 
 /**
@@ -150,7 +181,7 @@ export const createEvent = async (
       eventCode: normalizedCode,
       name: input.name.trim(),
       venue: input.venue.trim(),
-      category: input.category.trim().toLowerCase(),
+      category: normalizeCategory(input.category),
       dateTime: input.dateTime,
       ticketPrice: input.ticketPrice,
       seatsAvailable: input.seatsAvailable,
@@ -209,25 +240,7 @@ export const updateEvent = async (
     }
   }
 
-  if (updates.name !== undefined) {
-    event.name = updates.name.trim();
-  }
-  if (updates.venue !== undefined) {
-    event.venue = updates.venue.trim();
-  }
-  if (updates.category !== undefined) {
-    event.category = updates.category.trim().toLowerCase();
-  }
-  if (updates.dateTime !== undefined) {
-    event.dateTime = updates.dateTime;
-  }
-  if (updates.ticketPrice !== undefined) {
-    event.ticketPrice = updates.ticketPrice;
-  }
-  if (updates.seatsAvailable !== undefined) {
-    event.seatsAvailable = updates.seatsAvailable;
-  }
-
+  applyEventUpdates(event, updates);
   await withDuplicateCodeHandling(() => event.save());
 
   return toEventSummary(event);
