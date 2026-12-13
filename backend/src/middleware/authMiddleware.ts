@@ -27,6 +27,16 @@ const AUTH_STATUS = {
 const createAuthRequiredError = (): AppError =>
   new AppError(AUTH_MESSAGES.AUTHENTICATION_REQUIRED, AUTH_STATUS.UNAUTHORIZED);
 
+/**
+ * Extracts the authenticated user ID from req.user or throws a 401 AppError.
+ */
+export const requireAuthenticatedUserId = (req: Request): string => {
+  if (!req.user?.userId) {
+    throw createAuthRequiredError();
+  }
+  return req.user.userId;
+};
+
 const extractBearerToken = (authorizationHeader?: string): string | null => {
   if (!authorizationHeader) {
     return null;
