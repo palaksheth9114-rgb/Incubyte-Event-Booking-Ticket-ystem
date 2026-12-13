@@ -1,6 +1,11 @@
 import mongoose from 'mongoose';
 import { Event } from '../models/Event';
-import { Seat, SeatDocument, SeatStatus } from '../models/Seat';
+import {
+  SEAT_CONSTRAINTS,
+  Seat,
+  SeatDocument,
+  SeatStatus,
+} from '../models/Seat';
 import { AppError } from '../utils/AppError';
 import { assertValidObjectId, isDuplicateKeyError } from '../utils/mongoHelpers';
 
@@ -16,9 +21,17 @@ export interface SeatSummary {
 }
 
 const EVENT_NOT_FOUND_MESSAGE = 'Event not found';
+const DUPLICATE_SEATS_MESSAGE =
+  'One or more seat numbers already exist for this event';
 const DEFAULT_RESERVATION_MINUTES = 10;
 
-const normalizeSeatNumbers = (seatNumbers: string[]): string[] => {
+const AVAILABLE_SEAT_RESET = {
+  status: SeatStatus.AVAILABLE,
+  reservedBy: null,
+  reservedUntil: null,
+} as const;
+
+const requireUniqueSeatNumbers = (seatNumbers: string[]): string[] => {
   const seen = new Set<string>();
   const normalized: string[] = [];
 
@@ -28,6 +41,10 @@ const normalizeSeatNumbers = (seatNumbers: string[]): string[] => {
       seen.add(clean);
       normalized.push(clean);
     }
+  }
+
+  if (normalized.length === 0) {
+    throw new AppError('At least one valid seat number is required', 400);
   }
 
   return normalized;
@@ -53,6 +70,41 @@ const assertEventExists = async (eventId: string) => {
   return event;
 };
 
+const updateSeatsAtomically = async (options: {
+  eventId: string;
+  seatNumbers: string[];
+  matchFilter: (seatNumber: string) => Record<string, unknown>;
+  updateSet: Record<string, unknown>;
+  rollbackFilter: (updatedSeatNumbers: string[]) => Record<string, unknown>;
+  rollbackSet: Record<string, unknown>;
+  conflictMessage: (seatNumber: string) => string;
+}): Promise<SeatDocument[]> => {
+  const updatedSeats: SeatDocument[] = [];
+
+  for (const seatNumber of options.seatNumbers) {
+    const updated = await Seat.findOneAndUpdate(
+      options.matchFilter(seatNumber),
+      { $set: options.updateSet },
+      { new: true }
+    );
+
+    if (!updated) {
+      if (updatedSeats.length > 0) {
+        await Seat.updateMany(
+          options.rollbackFilter(updatedSeats.map((s) => s.seatNumber)),
+          { $set: options.rollbackSet }
+        );
+      }
+
+      throw new AppError(options.conflictMessage(seatNumber), 409);
+    }
+
+    updatedSeats.push(updated);
+  }
+
+  return updatedSeats;
+};
+
 /**
  * Releases any seat reservations whose reservedUntil timestamp has passed.
  */
@@ -68,13 +120,7 @@ export const releaseExpiredSeatReservations = async (
       status: SeatStatus.RESERVED,
       reservedUntil: { $lte: now },
     },
-    {
-      $set: {
-        status: SeatStatus.AVAILABLE,
-        reservedBy: null,
-        reservedUntil: null,
-      },
-    }
+    { $set: AVAILABLE_SEAT_RESET }
   );
 };
 
@@ -84,14 +130,10 @@ export const releaseExpiredSeatReservations = async (
 export const createEventSeats = async (
   eventId: string,
   seatNumbers: string[],
-  section = 'standard'
+  section: string = SEAT_CONSTRAINTS.DEFAULT_SECTION
 ): Promise<SeatSummary[]> => {
   await assertEventExists(eventId);
-
-  const uniqueSeatNumbers = normalizeSeatNumbers(seatNumbers);
-  if (uniqueSeatNumbers.length === 0) {
-    throw new AppError('At least one valid seat number is required', 400);
-  }
+  const uniqueSeatNumbers = requireUniqueSeatNumbers(seatNumbers);
 
   const existing = await Seat.find({
     event: eventId,
@@ -99,7 +141,7 @@ export const createEventSeats = async (
   });
 
   if (existing.length > 0) {
-    throw new AppError('One or more seat numbers already exist for this event', 409);
+    throw new AppError(DUPLICATE_SEATS_MESSAGE, 409);
   }
 
   try {
@@ -113,13 +155,12 @@ export const createEventSeats = async (
       }))
     );
 
-    return createdSeats.map((seat) => toSeatSummary(seat as unknown as SeatDocument));
+    return createdSeats.map((seat) =>
+      toSeatSummary(seat as unknown as SeatDocument)
+    );
   } catch (error) {
     if (isDuplicateKeyError(error)) {
-      throw new AppError(
-        'One or more seat numbers already exist for this event',
-        409
-      );
+      throw new AppError(DUPLICATE_SEATS_MESSAGE, 409);
     }
     throw error;
   }
@@ -158,60 +199,33 @@ export const reserveSeats = async (
     throw new AppError('Cannot reserve seats for a past event', 400);
   }
 
-  const uniqueSeatNumbers = normalizeSeatNumbers(seatNumbers);
-  if (uniqueSeatNumbers.length === 0) {
-    throw new AppError('At least one valid seat number is required', 400);
-  }
-
+  const uniqueSeatNumbers = requireUniqueSeatNumbers(seatNumbers);
   await releaseExpiredSeatReservations(eventId, now);
 
   const reservedUntil = new Date(now.getTime() + ttlMinutes * 60_000);
-  const reservedSeats: SeatDocument[] = [];
-
-  for (const seatNumber of uniqueSeatNumbers) {
-    const reserved = await Seat.findOneAndUpdate(
-      {
-        event: eventId,
-        seatNumber,
-        status: SeatStatus.AVAILABLE,
-      },
-      {
-        $set: {
-          status: SeatStatus.RESERVED,
-          reservedBy: userId,
-          reservedUntil,
-        },
-      },
-      { new: true }
-    );
-
-    if (!reserved) {
-      if (reservedSeats.length > 0) {
-        await Seat.updateMany(
-          {
-            event: eventId,
-            seatNumber: { $in: reservedSeats.map((s) => s.seatNumber) },
-            reservedBy: userId,
-            status: SeatStatus.RESERVED,
-          },
-          {
-            $set: {
-              status: SeatStatus.AVAILABLE,
-              reservedBy: null,
-              reservedUntil: null,
-            },
-          }
-        );
-      }
-
-      throw new AppError(
-        `Seat ${seatNumber} is unavailable or already reserved`,
-        409
-      );
-    }
-
-    reservedSeats.push(reserved);
-  }
+  const reservedSeats = await updateSeatsAtomically({
+    eventId,
+    seatNumbers: uniqueSeatNumbers,
+    matchFilter: (seatNumber) => ({
+      event: eventId,
+      seatNumber,
+      status: SeatStatus.AVAILABLE,
+    }),
+    updateSet: {
+      status: SeatStatus.RESERVED,
+      reservedBy: userId,
+      reservedUntil,
+    },
+    rollbackFilter: (seatList) => ({
+      event: eventId,
+      seatNumber: { $in: seatList },
+      reservedBy: userId,
+      status: SeatStatus.RESERVED,
+    }),
+    rollbackSet: AVAILABLE_SEAT_RESET,
+    conflictMessage: (seatNumber) =>
+      `Seat ${seatNumber} is unavailable or already reserved`,
+  });
 
   return reservedSeats.map(toSeatSummary);
 };
@@ -228,52 +242,31 @@ export const confirmReservedSeats = async (
   await assertEventExists(eventId);
   await releaseExpiredSeatReservations(eventId, now);
 
-  const uniqueSeatNumbers = normalizeSeatNumbers(seatNumbers);
-  const confirmedSeats: SeatDocument[] = [];
-
-  for (const seatNumber of uniqueSeatNumbers) {
-    const confirmed = await Seat.findOneAndUpdate(
-      {
-        event: eventId,
-        seatNumber,
-        status: SeatStatus.RESERVED,
-        reservedBy: userId,
-        reservedUntil: { $gt: now },
-      },
-      {
-        $set: {
-          status: SeatStatus.BOOKED,
-          reservedUntil: null,
-        },
-      },
-      { new: true }
-    );
-
-    if (!confirmed) {
-      if (confirmedSeats.length > 0) {
-        await Seat.updateMany(
-          {
-            event: eventId,
-            seatNumber: { $in: confirmedSeats.map((s) => s.seatNumber) },
-            reservedBy: userId,
-            status: SeatStatus.BOOKED,
-          },
-          {
-            $set: {
-              status: SeatStatus.RESERVED,
-            },
-          }
-        );
-      }
-
-      throw new AppError(
-        `Seat ${seatNumber} reservation expired or does not belong to you`,
-        409
-      );
-    }
-
-    confirmedSeats.push(confirmed);
-  }
+  const uniqueSeatNumbers = requireUniqueSeatNumbers(seatNumbers);
+  const confirmedSeats = await updateSeatsAtomically({
+    eventId,
+    seatNumbers: uniqueSeatNumbers,
+    matchFilter: (seatNumber) => ({
+      event: eventId,
+      seatNumber,
+      status: SeatStatus.RESERVED,
+      reservedBy: userId,
+      reservedUntil: { $gt: now },
+    }),
+    updateSet: {
+      status: SeatStatus.BOOKED,
+      reservedUntil: null,
+    },
+    rollbackFilter: (seatList) => ({
+      event: eventId,
+      seatNumber: { $in: seatList },
+      reservedBy: userId,
+      status: SeatStatus.BOOKED,
+    }),
+    rollbackSet: { status: SeatStatus.RESERVED },
+    conflictMessage: (seatNumber) =>
+      `Seat ${seatNumber} reservation expired or does not belong to you`,
+  });
 
   return confirmedSeats.map(toSeatSummary);
 };
@@ -287,7 +280,7 @@ export const releaseReservedSeats = async (
   seatNumbers: string[]
 ): Promise<void> => {
   await assertEventExists(eventId);
-  const uniqueSeatNumbers = normalizeSeatNumbers(seatNumbers);
+  const uniqueSeatNumbers = requireUniqueSeatNumbers(seatNumbers);
 
   await Seat.updateMany(
     {
@@ -296,12 +289,6 @@ export const releaseReservedSeats = async (
       status: SeatStatus.RESERVED,
       reservedBy: userId,
     },
-    {
-      $set: {
-        status: SeatStatus.AVAILABLE,
-        reservedBy: null,
-        reservedUntil: null,
-      },
-    }
+    { $set: AVAILABLE_SEAT_RESET }
   );
 };
