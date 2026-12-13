@@ -11,17 +11,20 @@ import {
 } from '../services/adminService';
 import { asyncHandler } from '../utils/asyncHandler';
 
+const sendSuccess = (res: Response, data: unknown): void => {
+  res.status(200).json({
+    success: true,
+    data,
+  });
+};
+
 /**
  * Handles GET /api/admin/users.
  */
 export const listUsersHandler = asyncHandler(
   async (_req: Request, res: Response): Promise<void> => {
     const users = await listAllUsers();
-
-    res.status(200).json({
-      success: true,
-      data: { users },
-    });
+    sendSuccess(res, { users });
   }
 );
 
@@ -36,11 +39,7 @@ export const updateUserRoleHandler = asyncHandler(
       String(req.params.id),
       req.body.role
     );
-
-    res.status(200).json({
-      success: true,
-      data: { user },
-    });
+    sendSuccess(res, { user });
   }
 );
 
@@ -50,11 +49,7 @@ export const updateUserRoleHandler = asyncHandler(
 export const listAdminEventsHandler = asyncHandler(
   async (_req: Request, res: Response): Promise<void> => {
     const events = await listAllEventsForAdmin();
-
-    res.status(200).json({
-      success: true,
-      data: { events },
-    });
+    sendSuccess(res, { events });
   }
 );
 
@@ -65,11 +60,7 @@ export const listAdminBookingsHandler = asyncHandler(
   async (req: Request, res: Response): Promise<void> => {
     const status = req.query.status as BookingStatus | undefined;
     const bookings = await listAllBookingsForAdmin(status);
-
-    res.status(200).json({
-      success: true,
-      data: { bookings },
-    });
+    sendSuccess(res, { bookings });
   }
 );
 
@@ -79,11 +70,7 @@ export const listAdminBookingsHandler = asyncHandler(
 export const salesReportHandler = asyncHandler(
   async (_req: Request, res: Response): Promise<void> => {
     const report = await getSalesReport();
-
-    res.status(200).json({
-      success: true,
-      data: { report },
-    });
+    sendSuccess(res, { report });
   }
 );
 
@@ -93,10 +80,6 @@ export const salesReportHandler = asyncHandler(
 export const bookingReportHandler = asyncHandler(
   async (_req: Request, res: Response): Promise<void> => {
     const report = await getBookingReport();
-
-    res.status(200).json({
-      success: true,
-      data: { report },
-    });
+    sendSuccess(res, { report });
   }
 );

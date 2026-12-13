@@ -1,6 +1,6 @@
-import { Booking, BookingStatus } from '../models/Booking';
-import { Event } from '../models/Event';
-import { Payment, PaymentStatus } from '../models/Payment';
+import { Booking, BookingDocument, BookingStatus } from '../models/Booking';
+import { Event, EventDocument } from '../models/Event';
+import { Payment, PaymentDocument, PaymentStatus } from '../models/Payment';
 import { User, UserDocument, UserRole } from '../models/User';
 import { AppError } from '../utils/AppError';
 import { assertValidObjectId } from '../utils/mongoHelpers';
@@ -11,6 +11,27 @@ export interface AdminUserSummary {
   email: string;
   role: UserRole;
   createdAt?: Date;
+}
+
+export interface AdminEventSummary {
+  id: string;
+  eventCode: string;
+  name: string;
+  venue: string;
+  category: string;
+  dateTime: Date;
+  ticketPrice: number;
+  seatsAvailable: number;
+}
+
+export interface AdminBookingSummary {
+  id: string;
+  user: string;
+  event: string;
+  tickets: number;
+  totalPrice: number;
+  bookedAt: Date;
+  status: BookingStatus;
 }
 
 export interface EventSalesBreakdown {
@@ -39,6 +60,8 @@ export interface BookingReport {
   totalEventsCount: number;
 }
 
+const roundCurrency = (amount: number): number => Number(amount.toFixed(2));
+
 const toAdminUserSummary = (user: UserDocument): AdminUserSummary => ({
   id: String(user._id),
   name: user.name,
@@ -46,6 +69,87 @@ const toAdminUserSummary = (user: UserDocument): AdminUserSummary => ({
   role: user.role,
   ...(user.createdAt ? { createdAt: user.createdAt } : {}),
 });
+
+const toAdminEventSummary = (event: EventDocument): AdminEventSummary => ({
+  id: String(event._id),
+  eventCode: event.eventCode,
+  name: event.name,
+  venue: event.venue,
+  category: event.category,
+  dateTime: event.dateTime,
+  ticketPrice: event.ticketPrice,
+  seatsAvailable: event.seatsAvailable,
+});
+
+const toAdminBookingSummary = (
+  booking: BookingDocument
+): AdminBookingSummary => ({
+  id: String(booking._id),
+  user: String(booking.user),
+  event: String(booking.event),
+  tickets: booking.tickets,
+  totalPrice: booking.totalPrice,
+  bookedAt: booking.bookedAt,
+  status: booking.status,
+});
+
+const summarizeBookings = (bookings: BookingDocument[]) => {
+  let confirmedBookings = 0;
+  let cancelledBookings = 0;
+  let totalTicketsBooked = 0;
+  let totalTicketsCancelled = 0;
+  let totalRevenue = 0;
+  const eventMap = new Map<string, EventSalesBreakdown>();
+
+  for (const booking of bookings) {
+    if (booking.status === BookingStatus.CONFIRMED) {
+      confirmedBookings += 1;
+      totalTicketsBooked += booking.tickets;
+      totalRevenue += booking.totalPrice;
+
+      const eventId = String(booking.event);
+      const current = eventMap.get(eventId) ?? {
+        eventId,
+        ticketsSold: 0,
+        revenue: 0,
+        confirmedBookings: 0,
+      };
+      current.ticketsSold += booking.tickets;
+      current.revenue = roundCurrency(current.revenue + booking.totalPrice);
+      current.confirmedBookings += 1;
+      eventMap.set(eventId, current);
+    } else if (booking.status === BookingStatus.CANCELLED) {
+      cancelledBookings += 1;
+      totalTicketsCancelled += booking.tickets;
+    }
+  }
+
+  return {
+    confirmedBookings,
+    cancelledBookings,
+    totalTicketsBooked,
+    totalTicketsCancelled,
+    totalRevenue: roundCurrency(totalRevenue),
+    byEvent: Array.from(eventMap.values()),
+  };
+};
+
+const summarizePayments = (payments: PaymentDocument[]) => {
+  let succeededPaymentsCount = 0;
+  let totalPaymentsVolume = 0;
+
+  for (const payment of payments) {
+    if (payment.status === PaymentStatus.SUCCEEDED) {
+      succeededPaymentsCount += 1;
+      totalPaymentsVolume += payment.amount;
+    }
+  }
+
+  return {
+    succeededPaymentsCount,
+    totalPaymentsVolume: roundCurrency(totalPaymentsVolume),
+  };
+};
 
 /**
  * Lists all registered users with passwords stripped.
@@ -83,36 +187,20 @@ export const updateUserRole = async (
 /**
  * Lists all events (both upcoming and past) for administrative oversight.
  */
-export const listAllEventsForAdmin = async () => {
+export const listAllEventsForAdmin = async (): Promise<AdminEventSummary[]> => {
   const events = await Event.find().sort({ dateTime: 1 });
-  return events.map((event) => ({
-    id: String(event._id),
-    eventCode: event.eventCode,
-    name: event.name,
-    venue: event.venue,
-    category: event.category,
-    dateTime: event.dateTime,
-    ticketPrice: event.ticketPrice,
-    seatsAvailable: event.seatsAvailable,
-  }));
+  return events.map(toAdminEventSummary);
 };
 
 /**
  * Lists all bookings across all users with optional status filtering.
  */
-export const listAllBookingsForAdmin = async (status?: BookingStatus) => {
+export const listAllBookingsForAdmin = async (
+  status?: BookingStatus
+): Promise<AdminBookingSummary[]> => {
   const filter = status ? { status } : {};
   const bookings = await Booking.find(filter).sort({ bookedAt: -1 });
-
-  return bookings.map((booking) => ({
-    id: String(booking._id),
-    user: String(booking.user),
-    event: String(booking.event),
-    tickets: booking.tickets,
-    totalPrice: booking.totalPrice,
-    bookedAt: booking.bookedAt,
-    status: booking.status,
-  }));
+  return bookings.map(toAdminBookingSummary);
 };
 
 /**
@@ -124,52 +212,17 @@ export const getSalesReport = async (): Promise<SalesReport> => {
     Payment.find(),
   ]);
 
-  let totalRevenue = 0;
-  let totalTicketsSold = 0;
-  let totalConfirmedBookings = 0;
-  let totalCancelledBookings = 0;
-
-  const eventMap = new Map<string, EventSalesBreakdown>();
-
-  for (const booking of bookings) {
-    if (booking.status === BookingStatus.CONFIRMED) {
-      totalConfirmedBookings += 1;
-      totalTicketsSold += booking.tickets;
-      totalRevenue += booking.totalPrice;
-
-      const eventId = String(booking.event);
-      const current = eventMap.get(eventId) ?? {
-        eventId,
-        ticketsSold: 0,
-        revenue: 0,
-        confirmedBookings: 0,
-      };
-      current.ticketsSold += booking.tickets;
-      current.revenue = Number((current.revenue + booking.totalPrice).toFixed(2));
-      current.confirmedBookings += 1;
-      eventMap.set(eventId, current);
-    } else if (booking.status === BookingStatus.CANCELLED) {
-      totalCancelledBookings += 1;
-    }
-  }
-
-  let succeededPaymentsCount = 0;
-  let totalPaymentsVolume = 0;
-  for (const payment of payments) {
-    if (payment.status === PaymentStatus.SUCCEEDED) {
-      succeededPaymentsCount += 1;
-      totalPaymentsVolume += payment.amount;
-    }
-  }
+  const bookingStats = summarizeBookings(bookings);
+  const paymentStats = summarizePayments(payments);
 
   return {
-    totalRevenue: Number(totalRevenue.toFixed(2)),
-    totalTicketsSold,
-    totalConfirmedBookings,
-    totalCancelledBookings,
-    succeededPaymentsCount,
-    totalPaymentsVolume: Number(totalPaymentsVolume.toFixed(2)),
-    byEvent: Array.from(eventMap.values()),
+    totalRevenue: bookingStats.totalRevenue,
+    totalTicketsSold: bookingStats.totalTicketsBooked,
+    totalConfirmedBookings: bookingStats.confirmedBookings,
+    totalCancelledBookings: bookingStats.cancelledBookings,
+    succeededPaymentsCount: paymentStats.succeededPaymentsCount,
+    totalPaymentsVolume: paymentStats.totalPaymentsVolume,
+    byEvent: bookingStats.byEvent,
   };
 };
 
@@ -178,28 +231,14 @@ export const getSalesReport = async (): Promise<SalesReport> => {
  */
 export const getBookingReport = async (): Promise<BookingReport> => {
   const [bookings, events] = await Promise.all([Booking.find(), Event.find()]);
-
-  let confirmedBookings = 0;
-  let cancelledBookings = 0;
-  let totalTicketsBooked = 0;
-  let totalTicketsCancelled = 0;
-
-  for (const booking of bookings) {
-    if (booking.status === BookingStatus.CONFIRMED) {
-      confirmedBookings += 1;
-      totalTicketsBooked += booking.tickets;
-    } else if (booking.status === BookingStatus.CANCELLED) {
-      cancelledBookings += 1;
-      totalTicketsCancelled += booking.tickets;
-    }
-  }
+  const stats = summarizeBookings(bookings);
 
   return {
     totalBookings: bookings.length,
-    confirmedBookings,
-    cancelledBookings,
-    totalTicketsBooked,
-    totalTicketsCancelled,
+    confirmedBookings: stats.confirmedBookings,
+    cancelledBookings: stats.cancelledBookings,
+    totalTicketsBooked: stats.totalTicketsBooked,
+    totalTicketsCancelled: stats.totalTicketsCancelled,
     totalEventsCount: events.length,
   };
 };
