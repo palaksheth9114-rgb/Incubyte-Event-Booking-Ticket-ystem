@@ -6,6 +6,14 @@ export enum SeatStatus {
   BOOKED = 'booked',
 }
 
+export const SEAT_CONSTRAINTS = {
+  SEAT_NUMBER_MIN_LENGTH: 1,
+  SEAT_NUMBER_MAX_LENGTH: 20,
+  ROW_MAX_LENGTH: 10,
+  SECTION_MAX_LENGTH: 50,
+  DEFAULT_SECTION: 'standard',
+} as const;
+
 export interface ISeat {
   event: Types.ObjectId;
   seatNumber: string;
@@ -42,21 +50,33 @@ const seatSchema = new Schema<ISeat, SeatModel>(
       required: [true, 'Seat number is required'],
       trim: true,
       uppercase: true,
-      minlength: [1, 'Seat number cannot be empty'],
-      maxlength: [20, 'Seat number must be at most 20 characters long'],
+      minlength: [
+        SEAT_CONSTRAINTS.SEAT_NUMBER_MIN_LENGTH,
+        'Seat number cannot be empty',
+      ],
+      maxlength: [
+        SEAT_CONSTRAINTS.SEAT_NUMBER_MAX_LENGTH,
+        `Seat number must be at most ${SEAT_CONSTRAINTS.SEAT_NUMBER_MAX_LENGTH} characters long`,
+      ],
     },
     row: {
       type: String,
       trim: true,
       uppercase: true,
-      maxlength: [10, 'Row must be at most 10 characters long'],
+      maxlength: [
+        SEAT_CONSTRAINTS.ROW_MAX_LENGTH,
+        `Row must be at most ${SEAT_CONSTRAINTS.ROW_MAX_LENGTH} characters long`,
+      ],
     },
     section: {
       type: String,
       trim: true,
       lowercase: true,
-      default: 'standard',
-      maxlength: [50, 'Section must be at most 50 characters long'],
+      default: SEAT_CONSTRAINTS.DEFAULT_SECTION,
+      maxlength: [
+        SEAT_CONSTRAINTS.SECTION_MAX_LENGTH,
+        `Section must be at most ${SEAT_CONSTRAINTS.SECTION_MAX_LENGTH} characters long`,
+      ],
     },
     status: {
       type: String,
@@ -86,6 +106,7 @@ const seatSchema = new Schema<ISeat, SeatModel>(
 );
 
 seatSchema.index({ event: 1, seatNumber: 1 }, { unique: true });
+seatSchema.index({ event: 1, status: 1, reservedUntil: 1 });
 
 export const Seat =
   (mongoose.models.Seat as SeatModel | undefined) ??
