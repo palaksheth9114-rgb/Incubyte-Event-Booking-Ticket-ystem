@@ -1,4 +1,10 @@
-import mongoose, { HydratedDocument, Model, Schema, Types } from 'mongoose';
+import mongoose, {
+  HydratedDocument,
+  Model,
+  Schema,
+  SchemaDefinitionProperty,
+  Types,
+} from 'mongoose';
 
 export const COMMON_EVENT_CATEGORIES = [
   'concert',
@@ -34,6 +40,24 @@ export interface IEvent {
 type EventModel = Model<IEvent>;
 export type EventDocument = HydratedDocument<IEvent>;
 
+const createBoundedStringField = (
+  label: string,
+  minLength: number,
+  maxLength: number,
+  extras: Partial<{
+    unique: boolean;
+    uppercase: boolean;
+    lowercase: boolean;
+  }> = {}
+): SchemaDefinitionProperty<string> => ({
+  type: String,
+  required: [true, `${label} is required`],
+  trim: true,
+  minlength: [minLength, `${label} must be at least ${minLength} characters long`],
+  maxlength: [maxLength, `${label} must be at most ${maxLength} characters long`],
+  ...extras,
+});
+
 const stripInternalFields = (
   _doc: unknown,
   ret: Record<string, unknown>
@@ -44,61 +68,28 @@ const stripInternalFields = (
 
 const eventSchema = new Schema<IEvent, EventModel>(
   {
-    eventCode: {
-      type: String,
-      required: [true, 'Event code is required'],
-      unique: true,
-      trim: true,
-      uppercase: true,
-      minlength: [
-        EVENT_CONSTRAINTS.CODE_MIN_LENGTH,
-        `Event code must be at least ${EVENT_CONSTRAINTS.CODE_MIN_LENGTH} characters long`,
-      ],
-      maxlength: [
-        EVENT_CONSTRAINTS.CODE_MAX_LENGTH,
-        `Event code must be at most ${EVENT_CONSTRAINTS.CODE_MAX_LENGTH} characters long`,
-      ],
-    },
-    name: {
-      type: String,
-      required: [true, 'Event name is required'],
-      trim: true,
-      minlength: [
-        EVENT_CONSTRAINTS.NAME_MIN_LENGTH,
-        `Event name must be at least ${EVENT_CONSTRAINTS.NAME_MIN_LENGTH} characters long`,
-      ],
-      maxlength: [
-        EVENT_CONSTRAINTS.NAME_MAX_LENGTH,
-        `Event name must be at most ${EVENT_CONSTRAINTS.NAME_MAX_LENGTH} characters long`,
-      ],
-    },
-    venue: {
-      type: String,
-      required: [true, 'Venue is required'],
-      trim: true,
-      minlength: [
-        EVENT_CONSTRAINTS.VENUE_MIN_LENGTH,
-        `Venue must be at least ${EVENT_CONSTRAINTS.VENUE_MIN_LENGTH} characters long`,
-      ],
-      maxlength: [
-        EVENT_CONSTRAINTS.VENUE_MAX_LENGTH,
-        `Venue must be at most ${EVENT_CONSTRAINTS.VENUE_MAX_LENGTH} characters long`,
-      ],
-    },
-    category: {
-      type: String,
-      required: [true, 'Category is required'],
-      trim: true,
-      lowercase: true,
-      minlength: [
-        EVENT_CONSTRAINTS.CATEGORY_MIN_LENGTH,
-        `Category must be at least ${EVENT_CONSTRAINTS.CATEGORY_MIN_LENGTH} characters long`,
-      ],
-      maxlength: [
-        EVENT_CONSTRAINTS.CATEGORY_MAX_LENGTH,
-        `Category must be at most ${EVENT_CONSTRAINTS.CATEGORY_MAX_LENGTH} characters long`,
-      ],
-    },
+    eventCode: createBoundedStringField(
+      'Event code',
+      EVENT_CONSTRAINTS.CODE_MIN_LENGTH,
+      EVENT_CONSTRAINTS.CODE_MAX_LENGTH,
+      { unique: true, uppercase: true }
+    ),
+    name: createBoundedStringField(
+      'Event name',
+      EVENT_CONSTRAINTS.NAME_MIN_LENGTH,
+      EVENT_CONSTRAINTS.NAME_MAX_LENGTH
+    ),
+    venue: createBoundedStringField(
+      'Venue',
+      EVENT_CONSTRAINTS.VENUE_MIN_LENGTH,
+      EVENT_CONSTRAINTS.VENUE_MAX_LENGTH
+    ),
+    category: createBoundedStringField(
+      'Category',
+      EVENT_CONSTRAINTS.CATEGORY_MIN_LENGTH,
+      EVENT_CONSTRAINTS.CATEGORY_MAX_LENGTH,
+      { lowercase: true }
+    ),
     dateTime: {
       type: Date,
       required: [true, 'Event date and time is required'],
@@ -129,6 +120,9 @@ const eventSchema = new Schema<IEvent, EventModel>(
     toObject: { transform: stripInternalFields },
   }
 );
+
+eventSchema.index({ dateTime: 1 });
+eventSchema.index({ category: 1, dateTime: 1 });
 
 export const Event =
   (mongoose.models.Event as EventModel | undefined) ??
