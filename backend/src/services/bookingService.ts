@@ -1,5 +1,10 @@
-import { Booking, BookingDocument, BookingStatus } from '../models/Booking';
-import { Event } from '../models/Event';
+import {
+  BOOKING_CONSTRAINTS,
+  Booking,
+  BookingDocument,
+  BookingStatus,
+} from '../models/Booking';
+import { Event, EventDocument } from '../models/Event';
 import { AppError } from '../utils/AppError';
 import { assertValidObjectId } from '../utils/mongoHelpers';
 
@@ -22,6 +27,10 @@ export interface BookingActionResult {
 
 const BOOKING_NOT_FOUND_MESSAGE = 'Booking not found';
 const EVENT_NOT_FOUND_MESSAGE = 'Event not found';
+const ALREADY_CANCELLED_MESSAGE = 'Booking is already cancelled';
+
+const calculateTotalPrice = (ticketPrice: number, tickets: number): number =>
+  Number((ticketPrice * tickets).toFixed(2));
 
 const formatEventField = (eventField: unknown): unknown => {
   if (
@@ -58,6 +67,46 @@ const toBookingSummary = (booking: BookingDocument): BookingSummary => ({
   ...(booking.updatedAt ? { updatedAt: booking.updatedAt } : {}),
 });
 
+const findEventOrThrow = async (eventId: string): Promise<EventDocument> => {
+  assertValidObjectId(eventId, EVENT_NOT_FOUND_MESSAGE);
+  const event = await Event.findById(eventId);
+  if (!event) {
+    throw new AppError(EVENT_NOT_FOUND_MESSAGE, 404);
+  }
+  return event;
+};
+
+const findBookingOrThrow = async (
+  bookingId: string
+): Promise<BookingDocument> => {
+  assertValidObjectId(bookingId, BOOKING_NOT_FOUND_MESSAGE);
+  const booking = await Booking.findById(bookingId);
+  if (!booking) {
+    throw new AppError(BOOKING_NOT_FOUND_MESSAGE, 404);
+  }
+  return booking;
+};
+
+const assertEventInFuture = (
+  eventDateTime: Date,
+  now: Date,
+  message: string
+): void => {
+  if (eventDateTime <= now) {
+    throw new AppError(message, 400);
+  }
+};
+
+const adjustEventSeats = async (
+  eventId: unknown,
+  delta: number
+): Promise<EventDocument | null> =>
+  Event.findByIdAndUpdate(
+    eventId,
+    { $inc: { seatsAvailable: delta } },
+    { new: true }
+  );
+
 /**
  * Books whole-number tickets for an upcoming event using an atomic seat reservation
  * to prevent overbooking under concurrent requests.
@@ -68,23 +117,19 @@ export const bookEventTickets = async (
   tickets: number,
   now: Date = new Date()
 ): Promise<BookingActionResult> => {
-  if (!Number.isInteger(tickets) || tickets < 1) {
+  if (!Number.isInteger(tickets) || tickets < BOOKING_CONSTRAINTS.MIN_TICKETS) {
     throw new AppError(
-      'Ticket count must be a whole number of at least 1',
+      `Ticket count must be a whole number of at least ${BOOKING_CONSTRAINTS.MIN_TICKETS}`,
       400
     );
   }
 
-  assertValidObjectId(eventId, EVENT_NOT_FOUND_MESSAGE);
-
-  const existingEvent = await Event.findById(eventId);
-  if (!existingEvent) {
-    throw new AppError(EVENT_NOT_FOUND_MESSAGE, 404);
-  }
-
-  if (existingEvent.dateTime <= now) {
-    throw new AppError('Cannot book tickets for a past event', 400);
-  }
+  const existingEvent = await findEventOrThrow(eventId);
+  assertEventInFuture(
+    existingEvent.dateTime,
+    now,
+    'Cannot book tickets for a past event'
+  );
 
   const reservedEvent = await Event.findOneAndUpdate(
     {
@@ -100,7 +145,7 @@ export const bookEventTickets = async (
     throw new AppError('Not enough seats available for this event', 400);
   }
 
-  const totalPrice = Number((reservedEvent.ticketPrice * tickets).toFixed(2));
+  const totalPrice = calculateTotalPrice(reservedEvent.ticketPrice, tickets);
 
   try {
     const booking = await Booking.create({
@@ -117,9 +162,7 @@ export const bookEventTickets = async (
       seatsAvailable: reservedEvent.seatsAvailable,
     };
   } catch (error) {
-    await Event.findByIdAndUpdate(eventId, {
-      $inc: { seatsAvailable: tickets },
-    });
+    await adjustEventSeats(eventId, tickets);
     throw error;
   }
 };
@@ -145,12 +188,7 @@ export const cancelUserBooking = async (
   bookingId: string,
   now: Date = new Date()
 ): Promise<BookingActionResult> => {
-  assertValidObjectId(bookingId, BOOKING_NOT_FOUND_MESSAGE);
-
-  const existingBooking = await Booking.findById(bookingId);
-  if (!existingBooking) {
-    throw new AppError(BOOKING_NOT_FOUND_MESSAGE, 404);
-  }
+  const existingBooking = await findBookingOrThrow(bookingId);
 
   if (String(existingBooking.user) !== userId) {
     throw new AppError(
@@ -160,20 +198,15 @@ export const cancelUserBooking = async (
   }
 
   if (existingBooking.status === BookingStatus.CANCELLED) {
-    throw new AppError('Booking is already cancelled', 400);
+    throw new AppError(ALREADY_CANCELLED_MESSAGE, 400);
   }
 
-  const event = await Event.findById(existingBooking.event);
-  if (!event) {
-    throw new AppError(EVENT_NOT_FOUND_MESSAGE, 404);
-  }
-
-  if (event.dateTime <= now) {
-    throw new AppError(
-      'Cannot cancel booking after the event has started',
-      400
-    );
-  }
+  const event = await findEventOrThrow(String(existingBooking.event));
+  assertEventInFuture(
+    event.dateTime,
+    now,
+    'Cannot cancel booking after the event has started'
+  );
 
   const cancelledBooking = await Booking.findOneAndUpdate(
     {
@@ -186,13 +219,12 @@ export const cancelUserBooking = async (
   );
 
   if (!cancelledBooking) {
-    throw new AppError('Booking is already cancelled', 400);
+    throw new AppError(ALREADY_CANCELLED_MESSAGE, 400);
   }
 
-  const updatedEvent = await Event.findByIdAndUpdate(
+  const updatedEvent = await adjustEventSeats(
     existingBooking.event,
-    { $inc: { seatsAvailable: existingBooking.tickets } },
-    { new: true }
+    existingBooking.tickets
   );
 
   return {
