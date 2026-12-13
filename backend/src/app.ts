@@ -1,9 +1,11 @@
 import cors from 'cors';
 import express, { Application, Request, Response } from 'express';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
+import adminRoutes from './routes/adminRoutes';
 import authRoutes from './routes/authRoutes';
 import bookingRoutes from './routes/bookingRoutes';
 import eventRoutes from './routes/eventRoutes';
+import paymentRoutes from './routes/paymentRoutes';
 
 const DEFAULT_CLIENT_URL = 'http://localhost:5173';
 
@@ -35,6 +37,8 @@ export const createApp = (clientUrl?: string): Application => {
   app.use('/api/auth', authRoutes);
   app.use('/api/events', eventRoutes);
   app.use('/api/bookings', bookingRoutes);
+  app.use('/api/payments', paymentRoutes);
+  app.use('/api/admin', adminRoutes);
 
   app.use(notFoundHandler);
   app.use(errorHandler);
